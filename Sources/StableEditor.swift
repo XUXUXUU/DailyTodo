@@ -41,7 +41,7 @@ enum EditorDiagnostics {
     }
     weak var copyButton:NSButton?
     func next(_ index: Int) {
-        if index < 2 { focus(index + 1) }
+        if let next = views.keys.filter({$0 > index}).min() { focus(next) }
         else { blur(); views[index]?.window?.makeFirstResponder(copyButton) }
     }
 
@@ -107,6 +107,12 @@ struct StableEditor:NSViewRepresentable {
     let focus:EditorFocus
     let onChange:(String)->Void
     @Binding var height:CGFloat
+    var fieldLabel:String = ""
+    static func dismantleNSView(_ scroll:NSScrollView,coordinator:Coordinator) {
+        let parent = coordinator.parent
+        if parent.focus.views[parent.index] === coordinator.view { parent.focus.views[parent.index] = nil }
+        coordinator.view?.delegate = nil
+    }
     func makeCoordinator()->Coordinator {Coordinator(self)}
     func makeNSView(context:Context)->NSScrollView {
         let scroll=NSScrollView();scroll.drawsBackground=false;scroll.hasVerticalScroller=false;scroll.hasHorizontalScroller=false;scroll.isHidden = !visible
@@ -114,20 +120,24 @@ struct StableEditor:NSViewRepresentable {
         view.font = .systemFont(ofSize:15);view.textColor = .labelColor;view.backgroundColor = .clear;view.drawsBackground=false
         view.textContainerInset=NSSize(width:2,height:7);view.isVerticallyResizable=true;view.isHorizontallyResizable=false
         view.autoresizingMask=[.width];view.textContainer?.widthTracksTextView=true;view.textContainer?.containerSize=NSSize(width:500,height:CGFloat.greatestFiniteMagnitude)
-        view.minSize=NSSize(width:0,height:80);view.maxSize=NSSize(width:CGFloat.greatestFiniteMagnitude,height:CGFloat.greatestFiniteMagnitude)
+        view.minSize=NSSize(width:0,height:30);view.maxSize=NSSize(width:CGFloat.greatestFiniteMagnitude,height:CGFloat.greatestFiniteMagnitude)
         view.allowsUndo=true;view.delegate=context.coordinator;view.string=text
-        view.setAccessibilityLabel(["今日任务","当前进度","卡点"][index]);scroll.documentView=view
+        view.setAccessibilityLabel(fieldLabel);scroll.documentView=view
         context.coordinator.loadedDay=day;context.coordinator.view=view;focus.views[index]=view
         bind(view,context.coordinator);EditorDiagnostics.record("editor-created",["card":index,"identity":String(describing:ObjectIdentifier(view))]);return scroll
     }
     private func bind(_ view:DraftTextView,_ coordinator:Coordinator) {
         view.shortcuts=shortcuts;view.editingActive=editingActive;view.placeholder=placeholder;view.needsDisplay=true
+        let index = self.index
         view.onFocus={ [weak focus] in guard let focus else{return};focus.last=index;if focus.focused != index {focus.focused=index}}
         view.onNext={ [weak focus] in focus?.next(index)}
         view.onPrevious={ [weak focus] in focus?.previous(index)}
     }
     func updateNSView(_ scroll:NSScrollView,context:Context) {
-        let c=context.coordinator;c.parent=self
+        let c=context.coordinator
+        if c.parent.index != index, focus.views[c.parent.index] === c.view { focus.views[c.parent.index] = nil }
+        c.parent=self
+        focus.views[index] = c.view
         guard let view=scroll.documentView as? DraftTextView else{return}
         bind(view,c)
         // SwiftUI opacity does not remove the NSTextView's native cursor rectangles.
@@ -156,42 +166,9 @@ struct StableEditor:NSViewRepresentable {
         func measure() {
             guard let view,let container=view.textContainer,let manager=view.layoutManager else{return}
             manager.ensureLayout(for:container)
-            let h=max(86,ceil(manager.usedRect(for:container).height+view.textContainerInset.height*2+8))
+            let h=max(36,ceil(manager.usedRect(for:container).height+view.textContainerInset.height*2+8))
             if abs(parent.height-h)>1 {parent.height=h}
         }
-    }
-}
-
-struct DraftCard:View {
-    let index:Int
-    let day:String
-    let text:String
-    let placeholder:String
-    let shortcuts: EditorShortcuts
-    let visible: Bool
-    let editingActive: Bool
-    @ObservedObject var focus:EditorFocus
-    let hover:Bool
-    let flash:Bool
-    let onChange:(String)->Void
-    @State private var height:CGFloat=86
-    private var active:Bool {focus.focused == index}
-    var body:some View {
-        VStack(alignment:.leading,spacing:8) {
-            HStack {
-                Label(["今日任务","当前进度","卡点"][index],systemImage:["film","slider.horizontal.3","flag"][index]).font(.system(size:15,weight:.semibold))
-                Spacer()
-                Text(active ? "正在编辑" : text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "待填写" : "已填写 ✓").font(.system(size:11)).foregroundStyle(.secondary)
-            }.contentShape(Rectangle()).onTapGesture {focus.focus(index)}
-            ZStack(alignment:.topLeading) {
-                StableEditor(index:index,day:day,text:text,placeholder:placeholder,shortcuts:shortcuts,visible:visible,editingActive:editingActive,focus:focus,onChange:onChange,height:$height).frame(height:height)
-
-            }
-        }.padding(17).frame(maxWidth:.infinity,alignment:.leading)
-            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
-            .overlay(RoundedRectangle(cornerRadius:18).fill(Color.blue.opacity(flash ? 0.09 : 0)).allowsHitTesting(false))
-            .overlay(RoundedRectangle(cornerRadius:18).stroke(Color.blue.opacity(flash ? 0.8 : hover ? 0.6 : active ? 0.5 : 0.19),lineWidth:active || hover || flash ? 1.5 : 1).allowsHitTesting(false))
-            .shadow(color:Color.blue.opacity(flash ? 0.2 : hover ? 0.14 : active ? 0.07 : 0.02),radius:hover || flash ? 10 : 5,y:2)
     }
 }
 
@@ -255,7 +232,7 @@ struct NativeCopyButton:NSViewRepresentable {
     func updateNSView(_ button:CopyActionButton,context:Context) {
         context.coordinator.parent=self;button.title=copied ? "已复制":title;button.toolTip=title;button.isEnabled=enabled;button.hoverChanged=hover;button.needsDisplay=true
         button.nextEditorKey = nextEditorKey
-        button.returnToEditor = nextEditorKey == nil ? nil : { [weak focus] in focus?.focus(2) }
+        button.returnToEditor = nextEditorKey == nil ? nil : { [weak focus] in if let focus, let end = focus.views.keys.max() {focus.focus(end)} }
     }
     final class Coordinator:NSObject {
         var parent:NativeCopyButton;init(_ parent:NativeCopyButton){self.parent=parent}

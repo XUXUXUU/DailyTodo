@@ -138,3 +138,27 @@ versions16.didSave(versions16.current);check(!versions16.dirty,"最新版本保�
 var numbering16=Entry(day:"2026-10-30");numbering16.tasks="1.甲\n2.乙"
 check(CopyFormatter.text(numbering16).hasPrefix("• 今日任务：\n1.甲\n2.乙"),"圆点标题保留正文序号")
 print("Core regression total: 65 tests passed")
+
+var daily = Entry(day:"2026-12-01")
+var report = ProductionReport()
+check(report.isEmpty, "空模板不能触发飞书转发")
+report.videos[0].name = "短片甲"
+report.videos[0].work = "精剪"
+report.videos[0].stage = "精剪中"
+report.videos[0].halfUnits = 3
+report.videos[0].reviewDay = "2026-12-02"
+report.videos[0].period = "午休前"
+report.videos.append(VideoWork(name:"短片乙",halfUnits:1,hours:true))
+report.risks.append(WorkRisk(blocker:"缺镜头",coordination:"请摄影补拍",impact:"可能影响"))
+daily.report = report
+let output = CopyFormatter.text(daily)
+check(output.contains("【短片甲】") && output.contains("【短片乙】") && !output.contains("视频名称") && !output.contains("视频 1"), "片名只出现为标题")
+check(output.contains("1.5 天") && output.contains("0.5 小时") && output.contains("2026-12-02 午休前"), "半天、小时与时段")
+check(output.contains("当前卡点：无") && output.contains("当前卡点：缺镜头") && output.contains("请摄影补拍"), "多个风险与无卡点")
+let reports = try Store(directory:directory.appendingPathComponent("reports"))
+try reports.save(daily)
+let updatedStore = try Store(directory:reports.directory)
+check(updatedStore.entries.first(where:{$0.day == daily.day}) == daily,"新版多条记录落盘")
+let tomorrow = try updatedStore.entry(day:"2026-12-02")
+check(tomorrow.report?.videos.first?.halfUnits == 0 && tomorrow.report?.videos.first?.work == "" && tomorrow.report?.videos.first?.stage == "精剪中" && tomorrow.report?.risks.count == 2,"跨日清空当日工作和工时，保留进度和风险")
+print("Report tests passed")

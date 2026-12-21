@@ -61,8 +61,8 @@ struct RootView: View {
     @State private var feishuFeedback:String?
     @State private var selected: String?
     @State private var showsTimeSettings = false
-    let fields: [(String, WritableKeyPath<Entry,String>)] = [("今日任务",\.tasks),("当前进度",\.progress),("卡点",\.blockers)]
-    let placeholders = ["片子名称 / 交付节点","当前完成情况 / 所处阶段","需要协调 / 素材 / 文案 / 审核 / 排期冲突"]
+    @State private var previewText = ""
+    @State private var showingPreview = false
     var title:String { model.page == "settings" ? "设置" : model.page == "history" ? "历史记录" : model.page == "detail" ? "历史详情" : "Daily Todo" }
     var body: some View {
         VStack(spacing:0) {
@@ -164,19 +164,36 @@ struct RootView: View {
             Label(model.saveStatus,systemImage:model.saveStatus == "已自动保存" ? "checkmark.circle.fill" : "exclamationmark.circle")
                 .font(.system(size:12)).foregroundStyle(model.saveStatus == "保存失败" || model.store == nil ? Color.orange : Color.secondary)
             Spacer()
+            if model.page == "today" {
+                Button {
+                    editorFocus.commitComposition()
+                    model.activate()
+                    previewText = CopyFormatter.text(model.entry)
+                    showingPreview = true
+                } label: { Label("预览汇报",systemImage:"doc.text.magnifyingglass") }
+                .buttonStyle(NavigationButtonStyle())
+                .sheet(isPresented:$showingPreview) {
+                    VStack(alignment:.leading,spacing:16) {
+                        HStack {
+                            Text("汇报预览").font(.title2.bold())
+                            Spacer()
+                            Button("继续编辑") {showingPreview=false}.keyboardShortcut(.cancelAction)
+                        }
+                        ScrollView {
+                            Text(previewText).textSelection(.enabled).lineSpacing(4)
+                                .frame(maxWidth:.infinity,alignment:.leading)
+                        }
+                    }.padding(22).frame(width:480,height:490)
+                }
+            }
             NativeCopyButton(copied:copied && !automation.busy && !automation.configuration.enabled,title:automation.busy ? "处理中…" : automation.configuration.buttonTitle,enabled:model.store != nil && !showsShortcutSettings && !automation.busy,focus:editorFocus,nextEditorKey:model.page == "today" ? shortcuts.next : nil,action:copy,hover:{value in
                 withAnimation(.easeOut(duration:reduceMotion ? 0:0.21)){copyHovered=value && model.page == "today"}
             }).frame(width:130,height:40)
         }.padding(.horizontal,24).padding(.vertical,16).background(.bar)
     }
     var editor: some View {
-        ScrollView {
-            VStack(spacing:16) {
-                ForEach(fields.indices,id:\.self) {i in
-                    DraftCard(index:i,day:model.entry.day+model.entry.id.uuidString,text:model.entry[keyPath:fields[i].1],placeholder:placeholders[i],shortcuts:shortcuts,visible:model.page == "today",editingActive:model.page == "today" && !model.showOnboarding,focus:editorFocus,hover:copyHovered,flash:copyFlash) {value in model.edit(fields[i].1,value)}
-                }
-            }.padding(.horizontal,24).padding(.bottom,24).padding(.top,4)
-        }
+        ReportEditor(model:model,focus:editorFocus,shortcuts:shortcuts,
+                     highlighted:copyHovered || copyFlash)
     }
     var historyList: some View {
         ScrollView {
@@ -195,12 +212,8 @@ struct RootView: View {
             if let entry = model.store?.entries.first(where:{$0.day == selected}) {
                 GlassCard {
                     Label("\(entry.day) · 只读历史",systemImage:"lock.doc").font(.headline)
-                    ForEach(fields.indices,id:\.self) { i in
-                        VStack(alignment:.leading,spacing:9) {
-                            Text(fields[i].0).font(.system(size:15,weight:.semibold))
-                            Text(entry[keyPath:fields[i].1].isEmpty ? "（空）" : entry[keyPath:fields[i].1]).font(.system(size:15)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-                        }
-                    }
+                    Text(CopyFormatter.text(entry)).textSelection(.enabled)
+                        .frame(maxWidth:.infinity,alignment:.leading)
                 }.padding(24)
             }
         }
@@ -345,7 +358,7 @@ struct RootView: View {
         guard model.entry.day == ReminderRules.day(Date()) else { model.problem = "当天记录尚未加载，复制已暂停，请先解决保存错误。"; return }
         let snapshot=model.entry
         guard snapshot.day == ReminderRules.day(Date()) else {model.problem="日期已变化，请重新转发今天的 Todo。";return}
-        if shouldForward && [snapshot.tasks,snapshot.progress,snapshot.blockers].allSatisfy({$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}) {model.problem="请先填写 Todo，再转发。";return}
+        if shouldForward && snapshot.report?.isEmpty != false {model.problem="请先填写 Todo，再转发。";return}
         guard model.flush() else {return}
         flashTask?.cancel()
         if model.page == "today" && !reduceMotion {
@@ -385,4 +398,213 @@ struct RootView: View {
         }
     }
 
+}
+
+private struct ReportEditor: View {
+    @ObservedObject var model: Model
+    let focus: EditorFocus
+    let shortcuts: EditorShortcuts
+    let highlighted: Bool
+    @State private var removal: UUID?
+
+    private func row<T:Identifiable>(_ path:WritableKeyPath<ProductionReport,[T]>, _ item:T) -> Binding<T> where T.ID == UUID {
+        Binding(get:{model.entry.report?[keyPath:path].first(where:{$0.id == item.id}) ?? item},
+                set:{ newValue in
+                    model.updateReport { report in
+                        if let i = report[keyPath:path].firstIndex(where:{$0.id == item.id}) {
+                            report[keyPath:path][i] = newValue
+                        }
+                    }
+                })
+    }
+    var body: some View {
+        ScrollView {
+            if let report = model.entry.report {
+                VStack(alignment:.leading,spacing:12) {
+                    heading("今日工作","film","添加视频") {
+                        model.updateReport { $0.videos.append(VideoWork()) }
+                    }
+                    ForEach(Array(report.videos.enumerated()),id:\.element.id) { i,item in
+                        video(row(\.videos,item),i,report.videos.count > 1)
+                    }
+                    heading("待协调事项及风险","flag","添加事项") {
+                        model.updateReport { $0.risks.append(WorkRisk()) }
+                    }.padding(.top,4)
+                    ForEach(Array(report.risks.enumerated()),id:\.element.id) { i,item in
+                        risk(row(\.risks,item),2*(report.videos.count+i),report.risks.count > 1)
+                    }
+                }.padding(.horizontal,22).padding(.bottom,18)
+                .alert("移除这条记录？",isPresented:Binding(get:{removal != nil},set:{if !$0 {removal=nil}}),presenting:removal) { id in
+                    Button("取消",role:.cancel){}
+                    Button("移除",role:.destructive) {
+                        model.updateReport { value in
+                            if value.videos.count > 1 {value.videos.removeAll {$0.id == id}}
+                            if value.risks.count > 1 {value.risks.removeAll {$0.id == id}}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    func heading(_ title:String,_ symbol:String,_ action:String,add:@escaping ()->Void)->some View {
+        HStack {
+            Label(title,systemImage:symbol).font(.system(size:16,weight:.semibold)).foregroundStyle(.primary,Color.blue)
+            Spacer()
+            Button { focus.commitComposition();add() } label:{ Label(action,systemImage:"plus").foregroundStyle(.blue) }
+                .buttonStyle(.borderless)
+        }
+    }
+    func remove(_ id:UUID)->some View {
+        Button {focus.commitComposition();removal=id} label:{Image(systemName:"xmark.circle").font(.title3)}
+            .buttonStyle(.borderless).help("移除这一项")
+    }
+    func input(_ name:String,_ text:Binding<String>,_ index:Int,_ hint:String)->some View {
+        ReportInput(name:name,text:text,index:index,hint:hint,model:model,focus:focus,shortcuts:shortcuts)
+    }
+    func video(_ v:Binding<VideoWork>,_ index:Int,_ removable:Bool)->some View {
+        VStack(alignment:.leading,spacing:7) {
+            HStack {
+                Text("视频名称").foregroundStyle(.secondary)
+                Spacer()
+                if removable { remove(v.wrappedValue.id) }
+            }
+            input("视频名称",v.name,index*2,"片名 / 项目名称")
+            Divider()
+            Text("今日工作内容").foregroundStyle(.secondary)
+            input("今日工作内容",v.work,index*2+1,"今天具体完成了什么")
+                .background(.quaternary.opacity(0.45),in:RoundedRectangle(cornerRadius:8))
+            HStack(spacing:12) {
+                VStack(alignment:.leading,spacing:6) {
+                    Text("当前进度").foregroundStyle(.secondary)
+                    Menu {
+                        ForEach(VideoWork.stages,id:\.self) { stage in
+                            Button(stage) { v.stage.wrappedValue = stage }
+                        }
+                    } label: {
+                        Text(v.wrappedValue.stage.isEmpty ? "选择制作阶段" : v.wrappedValue.stage)
+                    }.controlSize(.large).frame(minWidth:118)
+                }
+                VStack(alignment:.leading,spacing:6) {
+                    Text("投入工时").foregroundStyle(.secondary)
+                    HStack(spacing:4) {
+                        Stepper(value:v.halfUnits,in:0...9999) {
+                            Text(v.wrappedValue.halfUnits == 0 ? "—" : v.wrappedValue.duration.components(separatedBy:" ")[0])
+                                .monospacedDigit().frame(minWidth:38)
+                        }.fixedSize()
+                        Picker("单位",selection:v.hours) {
+                            Text("天").tag(false)
+                            Text("小时").tag(true)
+                        }.labelsHidden().frame(width:66)
+                    }.frame(height:32)
+                }
+                ReviewNode(video:v)
+            }
+        }.reportPanel(highlighted)
+    }
+    func risk(_ r:Binding<WorkRisk>,_ index:Int,_ removable:Bool)->some View {
+        VStack(alignment:.leading,spacing:5) {
+            HStack {
+                riskLabel("当前卡点")
+                input("当前卡点",r.blocker,index,"无")
+                if removable {remove(r.wrappedValue.id)}
+            }
+            Divider()
+            HStack {
+                riskLabel("协调事项及人员")
+                input("协调事项及人员",r.coordination,index+1,"需要谁协调什么事项")
+            }
+            Divider()
+            HStack {
+                riskLabel("影响制作排期")
+                ForEach(["不影响","可能影响","已影响"],id:\.self) { choice in
+                    let selected = r.wrappedValue.impact == choice
+                    Button {r.impact.wrappedValue = selected ? "" : choice} label:{
+                        Text((selected ? "✓ " : "") + choice).padding(.horizontal,10).frame(height:30)
+                            .foregroundStyle(selected ? Color.blue : Color.primary)
+                            .background(Color.blue.opacity(selected ? 0.16:0.04),in:RoundedRectangle(cornerRadius:8))
+                            .overlay(RoundedRectangle(cornerRadius:8).stroke(selected ? Color.blue:Color.secondary.opacity(0.24)))
+                    }.buttonStyle(.plain)
+                }
+            }.padding(.top,4)
+        }.reportPanel(highlighted)
+    }
+    func riskLabel(_ s:String)->some View {
+        Text(s).foregroundStyle(.secondary).frame(width:105,alignment:.leading)
+    }
+}
+private extension View {
+    func reportPanel(_ glow:Bool)->some View {
+        padding(15).frame(maxWidth:.infinity,alignment:.leading)
+            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:17))
+            .overlay(RoundedRectangle(cornerRadius:17).stroke(Color.blue.opacity(glow ? 0.85:0.18)))
+            .shadow(color:Color.blue.opacity(glow ? 0.16:0.035),radius:10,y:3)
+    }
+}
+private struct ReportInput: View {
+    let name:String
+    @Binding var text:String
+    let index:Int
+    let hint:String
+    @ObservedObject var model:Model
+    let focus:EditorFocus
+    let shortcuts:EditorShortcuts
+    @State private var height:CGFloat = 38
+    var body:some View {
+        StableEditor(index:index,day:model.entry.day+model.entry.id.uuidString,text:text,placeholder:hint,
+                     shortcuts:shortcuts,visible:model.page == "today",editingActive:model.page == "today" && !model.showOnboarding,
+                     focus:focus,onChange:{text=$0},height:$height,fieldLabel:name)
+            .frame(height:height)
+    }
+}
+private struct ReviewNode: View {
+    @Binding var video:VideoWork
+    @State private var open = false
+    @State private var date = Date()
+    @State private var period = ""
+    var body:some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text("预计审核节点").foregroundStyle(.secondary)
+            Button {
+                let formatter = DateFormatter()
+                formatter.calendar = .current
+                formatter.dateFormat = "yyyy-MM-dd"
+                date = formatter.date(from:video.reviewDay) ?? Date()
+                period = video.period
+                open = true
+            } label:{
+                HStack(spacing:4) {
+                    Text(video.reviewDay.isEmpty ? "选择日期" : String(video.reviewDay.suffix(5))+" "+video.period)
+                    Spacer(minLength:1)
+                    Image(systemName:"calendar").foregroundStyle(.blue)
+                }.padding(.horizontal,9).frame(maxWidth:.infinity,minHeight:32)
+                    .background(.quaternary,in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
+            }.buttonStyle(.plain).popover(isPresented:$open) {
+                VStack(spacing:14) {
+                    DatePicker("审核日期",selection:$date,displayedComponents:.date)
+                        .datePickerStyle(.graphical).labelsHidden()
+                    HStack {
+                        ForEach(VideoWork.periods,id:\.self) { slot in
+                            Button(slot) { period = slot }
+                                .buttonStyle(.borderedProminent)
+                                .tint(period == slot ? Color.blue : Color.secondary)
+                        }
+                    }
+                    HStack {
+                        Button("清除") {setNode("","")}
+                        Spacer()
+                        Button("取消") {open=false}
+                        Button("完成") {setNode(ReminderRules.day(date),period)}
+                            .disabled(period.isEmpty).keyboardShortcut(.defaultAction)
+                    }
+                }.padding(16).frame(width:320)
+            }
+        }.frame(minWidth:125)
+    }
+    func setNode(_ day:String,_ slot:String) {
+        var updated = video
+        updated.reviewDay = day
+        updated.period = slot
+        video = updated
+        open = false
+    }
 }

@@ -2,6 +2,7 @@ import Foundation
 struct Entry: Codable, Identifiable, Equatable {
     var id = UUID()
     var day: String
+    var report: ProductionReport?
     var tasks = ""
     var progress = ""
     var blockers = ""
@@ -11,7 +12,8 @@ struct Entry: Codable, Identifiable, Equatable {
 }
 enum CopyFormatter {
     static func text(_ entry: Entry) -> String {
-        zip(["• 今日任务：", "• 当前进度：", "• 卡点："], [entry.tasks, entry.progress, entry.blockers]).map { title, body in
+        if let report = entry.report { return report.text(day:entry.day) }
+        return zip(["• 今日任务：", "• 当前进度：", "• 卡点："], [entry.tasks, entry.progress, entry.blockers]).map { title, body in
             var lines = body.replacingOccurrences(of:"\r\n",with:"\n").components(separatedBy: .newlines)
             while lines.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeFirst() }
             while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
@@ -49,7 +51,7 @@ final class Store {
         if let existing = entries.first(where: {$0.day == day}) { return existing }
         let latest = entries.filter {$0.day < day}.max(by: {$0.day < $1.day})
         var next = Entry(day: day)
-        if let latest { next.tasks = latest.tasks; next.progress = latest.progress; next.blockers = latest.blockers; next.inheritedFromDate = latest.day }
+        if let latest { next.report = latest.report?.nextDay; next.tasks = latest.tasks; next.progress = latest.progress; next.blockers = latest.blockers; next.inheritedFromDate = latest.day }
         if latest != nil { try save(next) }; return next
     }
     func save(_ entry: Entry) throws {
@@ -186,4 +188,82 @@ struct DraftVersions {
     mutating func changed() {current += 1}
     var dirty:Bool {current != saved}
     mutating func didSave(_ revision:Int) {if revision == current {saved=revision}}
+}
+
+struct VideoWork: Identifiable, Codable, Equatable {
+    static let stages = ["待制作","素材整理","粗剪中","精剪中","待审核","修改中"]
+    static let periods = ["上午","午休前","下午","下班前"]
+    var id = UUID()
+    var name = ""
+    var work = ""
+    var stage = ""
+    var halfUnits = 0
+    var hours = false
+    var reviewDay = ""
+    var period = ""
+    var duration: String {
+        guard halfUnits > 0 else { return "未填写" }
+        let amount = halfUnits.isMultiple(of:2) ? String(halfUnits/2) : "\(halfUnits/2).5"
+        return amount + (hours ? " 小时" : " 天")
+    }
+}
+struct WorkRisk: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var blocker = ""
+    var coordination = ""
+    var impact = ""
+}
+struct ProductionReport: Codable, Equatable {
+    var videos = [VideoWork()]
+    var risks = [WorkRisk()]
+    var isEmpty: Bool {
+        videos.allSatisfy { [$0.name,$0.work,$0.stage,$0.reviewDay].allSatisfy { $0.trimmedReport.isEmpty } && $0.halfUnits == 0 }
+        && risks.allSatisfy { [$0.blocker,$0.coordination,$0.impact].allSatisfy { $0.trimmedReport.isEmpty } }
+    }
+    var nextDay: Self {
+        var next = self
+        for i in next.videos.indices {
+            next.videos[i].work = ""
+            next.videos[i].halfUnits = 0
+        }
+        for i in next.risks.indices { next.risks[i].impact = "" }
+        return next
+    }
+    func text(day:String) -> String {
+        func field(_ s:String,_ fallback:String = "未填写")->String {
+            s.trimmedReport.isEmpty ? fallback : s.trimmedReport
+        }
+        let items = videos.map { video in
+            let review = video.reviewDay.isEmpty ? "未填写" : "\(video.reviewDay) \(video.period)".trimmedReport
+            return """
+            【\(field(video.name,"未命名视频"))】
+            今日工作内容：\(field(video.work))
+            当前进度：\(field(video.stage))
+            投入工时：\(video.duration)
+            预计审核节点：\(review)
+            """
+        }
+        let issues = risks.map { risk in
+            """
+            - 当前卡点：\(field(risk.blocker,"无"))
+            - 需要协调的事项及人员：\(field(risk.coordination))
+            - 是否影响原定制作排期：\(field(risk.impact))
+            """
+        }
+        return (["日期：\(day)","一、今日工作"] + items + ["二、待协调事项及风险"] + issues).joined(separator:"\n\n")
+    }
+}
+private extension String {
+    var trimmedReport: String { trimmingCharacters(in:.whitespacesAndNewlines) }
+}
+extension Entry {
+    mutating func prepareReport() {
+        guard report == nil else { return }
+        var value = ProductionReport()
+        let standard = VideoWork.stages.contains(progress)
+        value.videos[0].work = [tasks,standard ? "" : progress].filter { !$0.isEmpty }.joined(separator:"\n")
+        if standard { value.videos[0].stage = progress }
+        value.risks[0].blocker = blockers
+        report = value
+    }
 }

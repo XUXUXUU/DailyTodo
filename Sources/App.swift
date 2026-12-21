@@ -46,24 +46,35 @@ import ApplicationServices
         let day = ReminderRules.day(dayClock())
         if entry.day != day || saveStatus == "加载中…" {
             guard flush() else { throw CocoaError(.fileWriteUnknown) }
-            entry = try store.entry(day: day); revision += 1
+            entry = try store.entry(day: day); entry.prepareReport(); revision += 1
             saveStatus = "已自动保存"
         }
     }
     func reloadAfterCleanStart() throws {
         pending?.cancel(); pending = nil
         store = try Store(directory:directory)
-        versions=DraftVersions();entry = Entry(day:ReminderRules.day(Date())); problem = nil; saveStatus = "已自动保存"; revision += 1
+        versions=DraftVersions();entry = Entry(day:ReminderRules.day(Date())); entry.prepareReport(); problem = nil; saveStatus = "已自动保存"; revision += 1
         home()
     }
     func activate() { do { try loadToday() } catch { problem = error.localizedDescription; saveStatus = "保存失败" } }
     func edit(_ key: WritableKeyPath<Entry,String>, _ value: String) {
+        updateEntry { $0[keyPath:key] = value }
+    }
+    func updateReport(_ change:(inout ProductionReport)->Void) {
+        updateEntry { item in
+            item.prepareReport()
+            change(&item.report!)
+        }
+    }
+    private func updateEntry(_ change:(inout Entry)->Void) {
         if entry.day != ReminderRules.day(dayClock()) {
             // 本次变化属于新日；先落盘昨日已提交草稿，再继承今日，不把新字符写进昨日。
-            do {try loadToday()}catch {let oldDay=entry.day;deferredDays[oldDay]=entry;entry.day=ReminderRules.day(dayClock());entry.id=UUID();entry.inheritedFromDate=oldDay;problem="跨日保存失败，最新草稿仍保留，需重试：\(error.localizedDescription)";saveStatus="保存失败";entry[keyPath:key]=value;versions.changed();return}
+            do {try loadToday()}catch {let oldDay=entry.day;deferredDays[oldDay]=entry;entry.day=ReminderRules.day(dayClock());entry.id=UUID();entry.inheritedFromDate=oldDay;problem="跨日保存失败，最新草稿仍保留，需重试：\(error.localizedDescription)";saveStatus="保存失败";entry.report = entry.report?.nextDay;change(&entry);versions.changed();return}
         }
-        guard entry[keyPath:key] != value else {return}
-        entry[keyPath:key] = value; entry.updatedAt = Date(); versions.changed()
+        var changed = entry
+        change(&changed)
+        guard changed != entry else {return}
+        entry = changed; entry.updatedAt = Date(); versions.changed()
         if saveStatus != "待保存" {saveStatus = "待保存"}
         pending?.cancel()
         let scheduledRevision=versions.current
