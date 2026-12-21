@@ -198,13 +198,29 @@ struct VideoWork: Identifiable, Codable, Equatable {
     var work = ""
     var stage = ""
     var halfUnits = 0
+    var hundredths: Int?
     var hours = false
     var reviewDay = ""
     var period = ""
+    var amount:Int { hundredths ?? halfUnits * 50 }
+    var amountText:String {
+        guard amount > 0 else {return ""}
+        return NSDecimalNumber(decimal:Decimal(amount)/100).stringValue
+    }
+    mutating func setAmount(_ input:Int) {
+        let value = min(999999,max(0,input))
+        halfUnits = value/50
+        hundredths = value % 50 == 0 ? nil : value
+    }
+    static func parseAmount(_ raw:String)->Int? {
+        let normalized = raw.replacingOccurrences(of:"。",with:".").replacingOccurrences(of:",",with:".")
+        guard !normalized.isEmpty && normalized != "." else {return 0}
+        guard normalized.range(of:#"^[0-9]{0,4}(\.[0-9]{0,2})?$"#,options:.regularExpression) != nil,
+              let decimal = Decimal(string:normalized,locale:Locale(identifier:"en_US_POSIX")) else {return nil}
+        return NSDecimalNumber(decimal:decimal*100).intValue
+    }
     var duration: String {
-        guard halfUnits > 0 else { return "未填写" }
-        let amount = halfUnits.isMultiple(of:2) ? String(halfUnits/2) : "\(halfUnits/2).5"
-        return amount + (hours ? " 小时" : " 天")
+        amount == 0 ? "未填写" : amountText + (hours ? " 小时" : " 天")
     }
 }
 struct WorkRisk: Identifiable, Codable, Equatable {
@@ -217,14 +233,14 @@ struct ProductionReport: Codable, Equatable {
     var videos = [VideoWork()]
     var risks = [WorkRisk()]
     var isEmpty: Bool {
-        videos.allSatisfy { [$0.name,$0.work,$0.stage,$0.reviewDay].allSatisfy { $0.trimmedReport.isEmpty } && $0.halfUnits == 0 }
+        videos.allSatisfy { [$0.name,$0.work,$0.stage,$0.reviewDay].allSatisfy { $0.trimmedReport.isEmpty } && $0.amount == 0 }
         && risks.allSatisfy { [$0.blocker,$0.coordination,$0.impact].allSatisfy { $0.trimmedReport.isEmpty } }
     }
     var nextDay: Self {
         var next = self
         for i in next.videos.indices {
             next.videos[i].work = ""
-            next.videos[i].halfUnits = 0
+            next.videos[i].setAmount(0)
         }
         for i in next.risks.indices { next.risks[i].impact = "" }
         return next

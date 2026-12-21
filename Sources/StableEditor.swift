@@ -65,7 +65,7 @@ final class DraftTextView:NSTextView {
     var placeholder=""
     override func draw(_ dirtyRect:NSRect) {
         super.draw(dirtyRect)
-        if string.isEmpty { (placeholder as NSString).draw(at:NSPoint(x:textContainerInset.width+5,y:textContainerInset.height),withAttributes:[.font:font ?? NSFont.systemFont(ofSize:15),.foregroundColor:NSColor.secondaryLabelColor]) }
+        if string.isEmpty { (placeholder as NSString).draw(at:NSPoint(x:textContainerInset.width+(textContainer?.lineFragmentPadding ?? 5),y:textContainerInset.height),withAttributes:[.font:font ?? NSFont.systemFont(ofSize:15),.foregroundColor:NSColor.secondaryLabelColor]) }
     }
     var shortcuts: EditorShortcuts = .standard
     var editingActive = true
@@ -137,7 +137,7 @@ struct StableEditor:NSViewRepresentable {
         let scroll=WrappingScrollView();scroll.horizontalScrollElasticity = .none;scroll.drawsBackground=false;scroll.hasVerticalScroller=false;scroll.hasHorizontalScroller=false;scroll.isHidden = !visible
         let view=DraftTextView(frame:NSRect(x:0,y:0,width:500,height:90));view.isRichText=false;view.isAutomaticQuoteSubstitutionEnabled=false;view.isAutomaticDashSubstitutionEnabled=false
         view.font = fieldLabel == "视频名称" ? .systemFont(ofSize:15,weight:.semibold) : .systemFont(ofSize:14);view.textColor = .labelColor;view.backgroundColor = .clear;view.drawsBackground=false
-        view.textContainerInset=NSSize(width:2,height:7);view.isVerticallyResizable=true;view.isHorizontallyResizable=false
+        view.textContainerInset=NSSize(width:2,height:7);view.textContainer?.lineFragmentPadding = 4;view.isVerticallyResizable=true;view.isHorizontallyResizable=false
         view.autoresizingMask=[.width]
         view.textContainer?.widthTracksTextView = false
         view.textContainer?.lineBreakMode = .byWordWrapping

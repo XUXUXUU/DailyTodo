@@ -167,3 +167,12 @@ cleanReport.risks = [WorkRisk(blocker:" \n"),WorkRisk()]
 check(cleanReport.text(day:"2026-12-01").hasSuffix("二、待协调事项及风险\n\n无卡点"),"多条空风险只输出一句无卡点")
 cleanReport.risks[1].coordination = "确认片尾"
 check(cleanReport.text(day:"2026-12-01").hasSuffix("需要协调的事项及人员：确认片尾"),"没有卡点也保留协调事项")
+var manual = VideoWork()
+check(VideoWork.parseAmount("1.25") == 125 && VideoWork.parseAmount("2.5") == 250 && VideoWork.parseAmount("-1") == nil,"手输与负数校验")
+manual.setAmount(125)
+manual.hours.toggle()
+check(manual.duration == "1.25 小时","切换单位保留数值")
+manual.setAmount(manual.amount+50)
+check(manual.duration == "1.75 小时","滚轮增加半小时")
+manual.setAmount(0)
+check(manual.duration == "未填写","清空手动工时")
