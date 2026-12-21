@@ -153,8 +153,8 @@ report.risks.append(WorkRisk(blocker:"缺镜头",coordination:"请摄影补拍",
 daily.report = report
 let output = CopyFormatter.text(daily)
 check(output.contains("【短片甲】") && output.contains("【短片乙】") && !output.contains("视频名称") && !output.contains("视频 1"), "片名只出现为标题")
-check(output.contains("1.5 天") && output.contains("0.5 小时") && output.contains("2026-12-02 午休前"), "半天、小时与时段")
-check(output.contains("当前卡点：无") && output.contains("当前卡点：缺镜头") && output.contains("请摄影补拍"), "多个风险与无卡点")
+check(output.contains("1.5 天") && output.contains("0.5 小时") && output.contains("预计审核节点：12-02 午休前") && output.contains("日期：2026-12-01"), "半天、小时与时段")
+check(!output.contains("当前卡点：无") && output.contains("当前卡点：缺镜头") && output.contains("请摄影补拍"), "多个风险与无卡点")
 let reports = try Store(directory:directory.appendingPathComponent("reports"))
 try reports.save(daily)
 let updatedStore = try Store(directory:reports.directory)
@@ -162,3 +162,8 @@ check(updatedStore.entries.first(where:{$0.day == daily.day}) == daily,"新版�
 let tomorrow = try updatedStore.entry(day:"2026-12-02")
 check(tomorrow.report?.videos.first?.halfUnits == 0 && tomorrow.report?.videos.first?.work == "" && tomorrow.report?.videos.first?.stage == "精剪中" && tomorrow.report?.risks.count == 2,"跨日清空当日工作和工时，保留进度和风险")
 print("Report tests passed")
+var cleanReport = ProductionReport()
+cleanReport.risks = [WorkRisk(blocker:" \n"),WorkRisk()]
+check(cleanReport.text(day:"2026-12-01").hasSuffix("二、待协调事项及风险\n\n无卡点"),"多条空风险只输出一句无卡点")
+cleanReport.risks[1].coordination = "确认片尾"
+check(cleanReport.text(day:"2026-12-01").hasSuffix("需要协调的事项及人员：确认片尾"),"没有卡点也保留协调事项")

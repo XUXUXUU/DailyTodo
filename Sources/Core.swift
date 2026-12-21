@@ -234,7 +234,7 @@ struct ProductionReport: Codable, Equatable {
             s.trimmedReport.isEmpty ? fallback : s.trimmedReport
         }
         let items = videos.map { video in
-            let review = video.reviewDay.isEmpty ? "未填写" : "\(video.reviewDay) \(video.period)".trimmedReport
+            let review = video.reviewDay.isEmpty ? "未填写" : "\(video.reviewDay.suffix(5)) \(video.period)".trimmedReport
             return """
             【\(field(video.name,"未命名视频"))】
             今日工作内容：\(field(video.work))
@@ -243,13 +243,21 @@ struct ProductionReport: Codable, Equatable {
             预计审核节点：\(review)
             """
         }
-        let issues = risks.map { risk in
-            """
-            - 当前卡点：\(field(risk.blocker,"无"))
-            - 需要协调的事项及人员：\(field(risk.coordination))
-            - 是否影响原定制作排期：\(field(risk.impact))
-            """
+        var issues = risks.compactMap { risk -> String? in
+            let blocker = risk.blocker.trimmedReport
+            let detail = risk.coordination.trimmedReport
+            let impact = risk.impact.trimmedReport
+            var lines = [String]()
+            if !blocker.isEmpty && !["无","无卡点"].contains(blocker) {
+                lines.append("- 当前卡点：\(blocker)")
+            }
+            if !detail.isEmpty { lines.append("- 需要协调的事项及人员：\(detail)") }
+            if !impact.isEmpty && (impact != "不影响" || !lines.isEmpty) {
+                lines.append("- 是否影响原定制作排期：\(impact)")
+            }
+            return lines.isEmpty ? nil : lines.joined(separator:"\n")
         }
+        if issues.isEmpty { issues = ["无卡点"] }
         return (["日期：\(day)","一、今日工作"] + items + ["二、待协调事项及风险"] + issues).joined(separator:"\n\n")
     }
 }

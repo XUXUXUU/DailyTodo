@@ -61,7 +61,6 @@ struct RootView: View {
     @State private var feishuFeedback:String?
     @State private var selected: String?
     @State private var showsTimeSettings = false
-    @State private var previewText = ""
     @State private var showingPreview = false
     var title:String { model.page == "settings" ? "设置" : model.page == "history" ? "历史记录" : model.page == "detail" ? "历史详情" : "Daily Todo" }
     var body: some View {
@@ -77,7 +76,12 @@ struct RootView: View {
                 }.font(.caption); Button("重试保存") { model.flush() } }.padding(12).background(Color.orange.opacity(0.13))
             }
             ZStack {
-                editor.opacity(model.page == "today" ? 1 : 0).allowsHitTesting(model.page == "today").accessibilityHidden(model.page != "today")
+                editor.opacity(model.page == "today" && !showingPreview ? 1 : 0)
+                    .allowsHitTesting(model.page == "today" && !showingPreview)
+                    .accessibilityHidden(model.page != "today" || showingPreview)
+                if model.page == "today" && showingPreview {
+                    ReportPreview(text:CopyFormatter.text(model.entry)) {showingPreview=false}
+                }
                 if model.page == "settings" {settings}
                 else if model.page == "history" {historyList}
                 else if model.page == "detail" {historyDetail}
@@ -92,10 +96,7 @@ struct RootView: View {
         }
         .frame(minWidth:model.page == "today" ? 540 : 600,minHeight:620)
         .background {
-            ZStack(alignment:.topLeading) {
-                Color(nsColor:.windowBackgroundColor)
-                LinearGradient(colors:[Theme.blue.opacity(0.12),Color.cyan.opacity(0.03),.clear],startPoint:.topLeading,endPoint:.bottomTrailing)
-            }
+            ReportStyle.background
         }.tint(Theme.blue)
         .overlay {
             GeometryReader { geometry in
@@ -107,7 +108,7 @@ struct RootView: View {
             }.allowsHitTesting(automation.busy)
         }
         .onChange(of:model.page) { page in
-            copyHovered=false;copyFlash=false;flashTask?.cancel()
+            showingPreview=false;copyHovered=false;copyFlash=false;flashTask?.cancel()
             pageChanged(page)
             if page != "today" {
                 editorFocus.blur()
@@ -148,14 +149,14 @@ struct RootView: View {
             VStack(alignment:.leading,spacing:5) {
                 Text(title).font(.system(size:24,weight:.semibold)).lineLimit(1)
                 if model.page != "settings" {
-                    Text(model.page == "today" ? "让每日汇报更简单 · \(model.entry.day)" : "每日快照，保留每一步进展")
+                    Label(model.page == "today" ? model.entry.day.replacingOccurrences(of:"-",with:"/") : "每日快照，保留每一步进展",systemImage:"calendar")
                         .font(.system(size:12)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength:4)
             if model.page == "today" {
-                Button { model.go("history") } label: { Label("历史",systemImage:"clock.arrow.circlepath").symbolRenderingMode(.hierarchical) }.buttonStyle(NavigationButtonStyle()).help("历史记录")
-                Button { model.go("settings") } label: { Label("设置",systemImage:"gearshape.fill") }.buttonStyle(NavigationButtonStyle()).help("提醒与偏好")
+                Button { model.go("history") } label: { Label("历史",systemImage:"clock.arrow.circlepath").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).foregroundStyle(ReportStyle.muted).padding(8).help("历史记录")
+                Button { model.go("settings") } label: { Label("设置",systemImage:"gearshape.fill") }.buttonStyle(.plain).foregroundStyle(ReportStyle.muted).padding(8).help("提醒与偏好")
             }
         }.padding(.horizontal,24).padding(.vertical,20)
     }
@@ -164,36 +165,27 @@ struct RootView: View {
             Label(model.saveStatus,systemImage:model.saveStatus == "已自动保存" ? "checkmark.circle.fill" : "exclamationmark.circle")
                 .font(.system(size:12)).foregroundStyle(model.saveStatus == "保存失败" || model.store == nil ? Color.orange : Color.secondary)
             Spacer()
-            if model.page == "today" {
+            if model.page == "today" && !showingPreview {
                 Button {
                     editorFocus.commitComposition()
+                    editorFocus.blur()
                     model.activate()
-                    previewText = CopyFormatter.text(model.entry)
                     showingPreview = true
-                } label: { Label("预览汇报",systemImage:"doc.text.magnifyingglass") }
-                .buttonStyle(NavigationButtonStyle())
-                .sheet(isPresented:$showingPreview) {
-                    VStack(alignment:.leading,spacing:16) {
-                        HStack {
-                            Text("汇报预览").font(.title2.bold())
-                            Spacer()
-                            Button("继续编辑") {showingPreview=false}.keyboardShortcut(.cancelAction)
-                        }
-                        ScrollView {
-                            Text(previewText).textSelection(.enabled).lineSpacing(4)
-                                .frame(maxWidth:.infinity,alignment:.leading)
-                        }
-                    }.padding(22).frame(width:480,height:490)
-                }
+                } label: {
+                    Label("预览汇报",systemImage:"doc.text.magnifyingglass")
+                        .padding(.horizontal,14).frame(height:38)
+                        .background(ReportStyle.panel,in:RoundedRectangle(cornerRadius:10))
+                        .overlay(RoundedRectangle(cornerRadius:10).stroke(ReportStyle.line))
+                }.buttonStyle(.plain)
             }
             NativeCopyButton(copied:copied && !automation.busy && !automation.configuration.enabled,title:automation.busy ? "处理中…" : automation.configuration.buttonTitle,enabled:model.store != nil && !showsShortcutSettings && !automation.busy,focus:editorFocus,nextEditorKey:model.page == "today" ? shortcuts.next : nil,action:copy,hover:{value in
                 withAnimation(.easeOut(duration:reduceMotion ? 0:0.21)){copyHovered=value && model.page == "today"}
             }).frame(width:130,height:40)
-        }.padding(.horizontal,24).padding(.vertical,16).background(.bar)
+        }.padding(.horizontal,24).padding(.vertical,15).background(ReportStyle.panel).overlay(alignment:.top){ReportStyle.line.frame(height:1)}
     }
     var editor: some View {
         ReportEditor(model:model,focus:editorFocus,shortcuts:shortcuts,
-                     highlighted:copyHovered || copyFlash)
+                     highlighted:copyHovered || copyFlash,active:model.page == "today" && !showingPreview && !model.showOnboarding)
     }
     var historyList: some View {
         ScrollView {
@@ -405,6 +397,7 @@ private struct ReportEditor: View {
     let focus: EditorFocus
     let shortcuts: EditorShortcuts
     let highlighted: Bool
+    var active = true
     @State private var removal: UUID?
 
     private func row<T:Identifiable>(_ path:WritableKeyPath<ProductionReport,[T]>, _ item:T) -> Binding<T> where T.ID == UUID {
@@ -447,55 +440,49 @@ private struct ReportEditor: View {
         }
     }
     func heading(_ title:String,_ symbol:String,_ action:String,add:@escaping ()->Void)->some View {
-        HStack {
-            Label(title,systemImage:symbol).font(.system(size:16,weight:.semibold)).foregroundStyle(.primary,Color.blue)
+        HStack(spacing:8) {
+            Image(systemName:symbol).foregroundStyle(ReportStyle.accent)
+            Text(title).font(.system(size:15,weight:.semibold))
             Spacer()
-            Button { focus.commitComposition();add() } label:{ Label(action,systemImage:"plus").foregroundStyle(.blue) }
-                .buttonStyle(.borderless)
+            Button {focus.commitComposition();add()} label:{
+                Label(action,systemImage:"plus").font(.system(size:12,weight:.medium))
+                    .padding(.horizontal,10).frame(height:28).foregroundStyle(ReportStyle.accent)
+                    .background(ReportStyle.soft,in:RoundedRectangle(cornerRadius:8))
+            }.buttonStyle(.plain)
         }
     }
     func remove(_ id:UUID)->some View {
-        Button {focus.commitComposition();removal=id} label:{Image(systemName:"xmark.circle").font(.title3)}
-            .buttonStyle(.borderless).help("移除这一项")
+        Button {focus.commitComposition();removal=id} label:{
+            Image(systemName:"xmark").frame(width:25,height:25).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(ReportStyle.muted).help("移除这一项")
     }
     func input(_ name:String,_ text:Binding<String>,_ index:Int,_ hint:String)->some View {
-        ReportInput(name:name,text:text,index:index,hint:hint,model:model,focus:focus,shortcuts:shortcuts)
+        ReportInput(name:name,text:text,index:index,hint:hint,model:model,focus:focus,shortcuts:shortcuts,active:active)
     }
     func video(_ v:Binding<VideoWork>,_ index:Int,_ removable:Bool)->some View {
-        VStack(alignment:.leading,spacing:7) {
+        VStack(alignment:.leading,spacing:12) {
             HStack {
-                Text("视频名称").foregroundStyle(.secondary)
-                Spacer()
-                if removable { remove(v.wrappedValue.id) }
+                VStack(alignment:.leading,spacing:0) {
+                    Text(removable ? "视频 \(index+1) · 视频名称" : "视频名称")
+                    input("视频名称",v.name,index*2,"视频名称 / 项目名称")
+                    ReportStyle.line.frame(height:1)
+                }
+                if removable {remove(v.wrappedValue.id)}
             }
-            input("视频名称",v.name,index*2,"片名 / 项目名称")
-            Divider()
-            Text("今日工作内容").foregroundStyle(.secondary)
-            input("今日工作内容",v.work,index*2+1,"今天具体完成了什么")
-                .background(.quaternary.opacity(0.45),in:RoundedRectangle(cornerRadius:8))
+            VStack(alignment:.leading,spacing:5) {
+                Text("今日工作内容")
+                input("今日工作内容",v.work,index*2+1,"").padding(.horizontal,5).frame(minHeight:38)
+                    .background(ReportStyle.field,in:RoundedRectangle(cornerRadius:9))
+            }
             HStack(spacing:12) {
                 VStack(alignment:.leading,spacing:6) {
-                    Text("当前进度").foregroundStyle(.secondary)
-                    Menu {
-                        ForEach(VideoWork.stages,id:\.self) { stage in
-                            Button(stage) { v.stage.wrappedValue = stage }
-                        }
-                    } label: {
-                        Text(v.wrappedValue.stage.isEmpty ? "选择制作阶段" : v.wrappedValue.stage)
-                    }.controlSize(.large).frame(minWidth:118)
+                    Text("当前进度")
+                    ReportChoice(items:VideoWork.stages,value:v.stage,unit:false)
+                        .frame(minWidth:130)
                 }
                 VStack(alignment:.leading,spacing:6) {
-                    Text("投入工时").foregroundStyle(.secondary)
-                    HStack(spacing:4) {
-                        Stepper(value:v.halfUnits,in:0...9999) {
-                            Text(v.wrappedValue.halfUnits == 0 ? "—" : v.wrappedValue.duration.components(separatedBy:" ")[0])
-                                .monospacedDigit().frame(minWidth:38)
-                        }.fixedSize()
-                        Picker("单位",selection:v.hours) {
-                            Text("天").tag(false)
-                            Text("小时").tag(true)
-                        }.labelsHidden().frame(width:66)
-                    }.frame(height:32)
+                    Text("投入工时")
+                    DurationControl(active:active,video:v)
                 }
                 ReviewNode(video:v)
             }
@@ -503,14 +490,14 @@ private struct ReportEditor: View {
     }
     func risk(_ r:Binding<WorkRisk>,_ index:Int,_ removable:Bool)->some View {
         VStack(alignment:.leading,spacing:5) {
-            HStack {
-                riskLabel("当前卡点")
-                input("当前卡点",r.blocker,index,"无")
+            HStack(alignment:.top) {
+                riskLabel("当前卡点").padding(.top,9)
+                input("当前卡点",r.blocker,index,"留空默认无卡点")
                 if removable {remove(r.wrappedValue.id)}
             }
             Divider()
-            HStack {
-                riskLabel("协调事项及人员")
+            HStack(alignment:.top) {
+                riskLabel("协调事项及人员").padding(.top,9)
                 input("协调事项及人员",r.coordination,index+1,"需要谁协调什么事项")
             }
             Divider()
@@ -520,24 +507,25 @@ private struct ReportEditor: View {
                     let selected = r.wrappedValue.impact == choice
                     Button {r.impact.wrappedValue = selected ? "" : choice} label:{
                         Text((selected ? "✓ " : "") + choice).padding(.horizontal,10).frame(height:30)
-                            .foregroundStyle(selected ? Color.blue : Color.primary)
-                            .background(Color.blue.opacity(selected ? 0.16:0.04),in:RoundedRectangle(cornerRadius:8))
-                            .overlay(RoundedRectangle(cornerRadius:8).stroke(selected ? Color.blue:Color.secondary.opacity(0.24)))
+                            .foregroundStyle(selected ? ReportStyle.accent : ReportStyle.muted)
+                            .background(selected ? ReportStyle.soft : ReportStyle.field,in:RoundedRectangle(cornerRadius:8))
+                            .overlay(RoundedRectangle(cornerRadius:8).stroke(selected ? ReportStyle.accent:ReportStyle.line))
                     }.buttonStyle(.plain)
                 }
             }.padding(.top,4)
         }.reportPanel(highlighted)
     }
     func riskLabel(_ s:String)->some View {
-        Text(s).foregroundStyle(.secondary).frame(width:105,alignment:.leading)
+        Text(s).foregroundStyle(ReportStyle.muted).frame(width:105,alignment:.leading)
     }
 }
 private extension View {
     func reportPanel(_ glow:Bool)->some View {
-        padding(15).frame(maxWidth:.infinity,alignment:.leading)
-            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:17))
-            .overlay(RoundedRectangle(cornerRadius:17).stroke(Color.blue.opacity(glow ? 0.85:0.18)))
-            .shadow(color:Color.blue.opacity(glow ? 0.16:0.035),radius:10,y:3)
+        padding(18).frame(maxWidth:.infinity,alignment:.leading)
+            .font(.system(size:12,weight:.medium)).foregroundStyle(ReportStyle.muted)
+            .background(ReportStyle.panel,in:RoundedRectangle(cornerRadius:17))
+            .overlay(RoundedRectangle(cornerRadius:17).stroke(glow ? ReportStyle.accent:ReportStyle.line))
+            .shadow(color:glow ? Color.blue.opacity(0.22) : Color.black.opacity(0.13),radius:9,y:4)
     }
 }
 private struct ReportInput: View {
@@ -548,10 +536,11 @@ private struct ReportInput: View {
     @ObservedObject var model:Model
     let focus:EditorFocus
     let shortcuts:EditorShortcuts
+    let active:Bool
     @State private var height:CGFloat = 38
     var body:some View {
         StableEditor(index:index,day:model.entry.day+model.entry.id.uuidString,text:text,placeholder:hint,
-                     shortcuts:shortcuts,visible:model.page == "today",editingActive:model.page == "today" && !model.showOnboarding,
+                     shortcuts:shortcuts,visible:active,editingActive:active,
                      focus:focus,onChange:{text=$0},height:$height,fieldLabel:name)
             .frame(height:height)
     }
@@ -563,7 +552,7 @@ private struct ReviewNode: View {
     @State private var period = ""
     var body:some View {
         VStack(alignment:.leading,spacing:6) {
-            Text("预计审核节点").foregroundStyle(.secondary)
+            Text("预计审核节点")
             Button {
                 let formatter = DateFormatter()
                 formatter.calendar = .current
@@ -575,9 +564,9 @@ private struct ReviewNode: View {
                 HStack(spacing:4) {
                     Text(video.reviewDay.isEmpty ? "选择日期" : String(video.reviewDay.suffix(5))+" "+video.period)
                     Spacer(minLength:1)
-                    Image(systemName:"calendar").foregroundStyle(.blue)
-                }.padding(.horizontal,9).frame(maxWidth:.infinity,minHeight:32)
-                    .background(.quaternary,in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
+                    Image(systemName:"calendar")
+                }.font(.system(size:13)).foregroundStyle(Color(nsColor:.labelColor)).padding(.horizontal,11).frame(maxWidth:.infinity,minHeight:38)
+                    .background(ReportStyle.field,in:RoundedRectangle(cornerRadius:9)).contentShape(Rectangle())
             }.buttonStyle(.plain).popover(isPresented:$open) {
                 VStack(spacing:14) {
                     DatePicker("审核日期",selection:$date,displayedComponents:.date)
@@ -606,5 +595,153 @@ private struct ReviewNode: View {
         updated.period = slot
         video = updated
         open = false
+    }
+}
+
+private enum ReportStyle {
+    static func adaptive(_ light:Int,_ dark:Int) -> Color {
+        Color(nsColor:NSColor(name:nil) { appearance in
+            let rgb = appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed:CGFloat(rgb >> 16)/255,green:CGFloat((rgb >> 8)&255)/255,
+                           blue:CGFloat(rgb&255)/255,alpha:1)
+        })
+    }
+    static let base = adaptive(0xecf2fa,0x1f2933)
+    static let wash = adaptive(0xdbeeff,0x203e59)
+    static let panel = adaptive(0xfcfdff,0x2a3540)
+    static let field = adaptive(0xf0f4fa,0x212c36)
+    static let line = adaptive(0xd7e1ef,0x435161)
+    static let muted = adaptive(0x56697f,0xb4c3d3)
+    static let accent = adaptive(0x006ccc,0x38a4ff)
+    static let soft = adaptive(0xe2efff,0x233f59)
+    static let background = LinearGradient(colors:[wash,base,base],startPoint:.topLeading,endPoint:.bottomTrailing)
+}
+
+private struct DurationControl:View {
+    let active:Bool
+    @Binding var video:VideoWork
+    var body:some View {
+        HStack(spacing:5) {
+            Text(video.halfUnits == 0 ? "0" : String(video.duration.prefix(while:{$0 != " "})))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(video.halfUnits == 0 ? ReportStyle.muted : Color.primary)
+                .frame(maxWidth:.infinity,alignment:.leading)
+            VStack(spacing:0) {
+                arrow(1,"chevron.up","增加工时")
+                arrow(-1,"chevron.down","减少工时")
+            }
+            ReportChoice(items:["天","小时"],value:Binding(get:{video.hours ? "小时":"天"},
+                set:{video.hours = $0 == "小时"}),unit:true).fixedSize()
+        }.foregroundStyle(Color(nsColor:.labelColor)).padding(.horizontal,10).frame(width:126,height:38)
+            .background(ReportStyle.field,in:RoundedRectangle(cornerRadius:9))
+            .background { if active {DurationWheel(value:$video.halfUnits)} }
+            .help("滚动调整工时，每格半天或半小时")
+    }
+    func arrow(_ amount:Int,_ icon:String,_ name:String)->some View {
+        Button {video.halfUnits = min(9999,max(0,video.halfUnits+amount))} label:{
+            Image(systemName:icon).font(.system(size:10,weight:.semibold))
+                .frame(width:21,height:17).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(ReportStyle.muted).accessibilityLabel(name)
+    }
+}
+private struct DurationWheel:NSViewRepresentable {
+    @Binding var value:Int
+    func makeNSView(context:Context)->WheelArea {WheelArea()}
+    func updateNSView(_ view:WheelArea,context:Context) {
+        view.adjust = { delta in value = min(9999,max(0,value+delta)) }
+    }
+    static func dismantleNSView(_ view:WheelArea,coordinator:()) {view.stop()}
+    final class WheelArea:NSView {
+        var adjust:((Int)->Void)?
+        private var monitor:Any?
+        private var remainder:CGFloat = 0
+        private var last:TimeInterval = 0
+        func stop() {
+            if let monitor {NSEvent.removeMonitor(monitor)}
+            monitor = nil
+        }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else {return}
+            monitor = NSEvent.addLocalMonitorForEvents(matching:.scrollWheel) { [weak self] event in
+                guard let self,let window=self.window,window.isKeyWindow,event.window === window,
+                      !self.isHiddenOrHasHiddenAncestor,self.alphaValue > 0,
+                      self.visibleRect.contains(self.convert(event.locationInWindow,from:nil)),
+                      self.adjust != nil, abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) else {return event}
+                if !event.momentumPhase.isEmpty {return self.last > 0 && event.timestamp-self.last < 0.4 ? nil : event}
+                let dy = event.scrollingDeltaY
+                guard dy != 0 else {return event}
+                if event.phase == .began || event.timestamp-self.last > 0.25 || dy*self.remainder < 0 {self.remainder=0}
+                self.last = event.timestamp
+                if event.hasPreciseScrollingDeltas {
+                    self.remainder += dy
+                    let steps = Int(self.remainder/32)
+                    self.remainder -= CGFloat(steps)*32
+                    if steps != 0 {self.adjust?(steps)}
+                } else {self.adjust?(dy > 0 ? 1 : -1)}
+                return nil
+            }
+        }
+    }
+}
+
+private struct ReportPreview: View {
+    let text:String
+    let close:()->Void
+    var body:some View {
+        VStack(spacing:12) {
+            HStack {
+                Image(systemName:"doc.text").foregroundStyle(ReportStyle.accent)
+                Text("汇报预览").font(.headline)
+                Spacer()
+                Button(action:close) {
+                    Label("继续编辑",systemImage:"arrow.left")
+                        .padding(.horizontal,10).frame(height:32)
+                        .background(ReportStyle.soft,in:RoundedRectangle(cornerRadius:8))
+                }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
+            }
+            ScrollView {
+                Text(text).font(.system(size:14)).lineSpacing(7).textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(20)
+            }.background(ReportStyle.panel,in:RoundedRectangle(cornerRadius:17))
+                .overlay(RoundedRectangle(cornerRadius:17).stroke(ReportStyle.line))
+                .shadow(color:.black.opacity(0.12),radius:9,y:4)
+        }.padding(.horizontal,24).padding(.bottom,22)
+    }
+}
+
+private struct ReportChoice:View {
+    let items:[String]
+    @Binding var value:String
+    let unit:Bool
+    @State private var open = false
+    var body:some View {
+        Button {open.toggle()} label:{
+            HStack(spacing:4) {
+                Text(value.isEmpty ? "选择制作阶段" : value)
+                    .font(.system(size:unit ? 12:13,weight:unit ? .regular:.semibold))
+                if !unit {Spacer(minLength:0)}
+                Image(systemName:"chevron.down").font(.system(size:10,weight:.semibold))
+            }.padding(.horizontal,unit ? 0:11).frame(height:38)
+                .foregroundStyle(unit ? ReportStyle.muted:ReportStyle.accent)
+                .background(ReportStyle.field,in:RoundedRectangle(cornerRadius:9))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).popover(isPresented:$open) {
+            VStack(spacing:3) {
+                ForEach(items,id:\.self) { item in
+                    Button {value=item;open=false} label:{
+                        HStack {
+                            Text(item)
+                            Spacer()
+                            if value == item {Image(systemName:"checkmark")}
+                        }.padding(.horizontal,10).frame(width:unit ? 94:150,height:32)
+                            .foregroundStyle(value == item ? ReportStyle.accent:Color(nsColor:.labelColor))
+                            .background(value == item ? ReportStyle.soft:Color.clear,in:RoundedRectangle(cornerRadius:7))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }.padding(7)
+        }
     }
 }

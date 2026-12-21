@@ -96,7 +96,26 @@ final class DraftTextView:NSTextView {
         }
     }
 }
+private final class WrappingScrollView: NSScrollView {
+    var resized: (() -> Void)?
+    private var lastWidth: CGFloat = 0
+    override func layout() {
+        super.layout()
+        guard let text = documentView as? NSTextView, let container = text.textContainer else {return}
+        let width = contentSize.width
+        guard width > 1, abs(lastWidth-width) > 0.1 else {return}
+        lastWidth = width
+        text.setFrameSize(NSSize(width:width,height:text.frame.height))
+        container.containerSize = NSSize(width:max(1,width-2*text.textContainerInset.width),height:.greatestFiniteMagnitude)
+        contentView.scroll(to:NSPoint(x:0,y:0))
+        resized?()
+    }
+}
 struct StableEditor:NSViewRepresentable {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context:Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else {return nil}
+        return CGSize(width:width,height:height)
+    }
     let index:Int
     let day:String
     let text:String
@@ -115,11 +134,14 @@ struct StableEditor:NSViewRepresentable {
     }
     func makeCoordinator()->Coordinator {Coordinator(self)}
     func makeNSView(context:Context)->NSScrollView {
-        let scroll=NSScrollView();scroll.drawsBackground=false;scroll.hasVerticalScroller=false;scroll.hasHorizontalScroller=false;scroll.isHidden = !visible
+        let scroll=WrappingScrollView();scroll.horizontalScrollElasticity = .none;scroll.drawsBackground=false;scroll.hasVerticalScroller=false;scroll.hasHorizontalScroller=false;scroll.isHidden = !visible
         let view=DraftTextView(frame:NSRect(x:0,y:0,width:500,height:90));view.isRichText=false;view.isAutomaticQuoteSubstitutionEnabled=false;view.isAutomaticDashSubstitutionEnabled=false
-        view.font = .systemFont(ofSize:15);view.textColor = .labelColor;view.backgroundColor = .clear;view.drawsBackground=false
+        view.font = fieldLabel == "视频名称" ? .systemFont(ofSize:15,weight:.semibold) : .systemFont(ofSize:14);view.textColor = .labelColor;view.backgroundColor = .clear;view.drawsBackground=false
         view.textContainerInset=NSSize(width:2,height:7);view.isVerticallyResizable=true;view.isHorizontallyResizable=false
-        view.autoresizingMask=[.width];view.textContainer?.widthTracksTextView=true;view.textContainer?.containerSize=NSSize(width:500,height:CGFloat.greatestFiniteMagnitude)
+        view.autoresizingMask=[.width]
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.lineBreakMode = .byWordWrapping
+        scroll.resized = { [weak c=context.coordinator] in DispatchQueue.main.async {c?.measure()} }
         view.minSize=NSSize(width:0,height:30);view.maxSize=NSSize(width:CGFloat.greatestFiniteMagnitude,height:CGFloat.greatestFiniteMagnitude)
         view.allowsUndo=true;view.delegate=context.coordinator;view.string=text
         view.setAccessibilityLabel(fieldLabel);scroll.documentView=view
@@ -165,8 +187,10 @@ struct StableEditor:NSViewRepresentable {
         func textDidEndEditing(_ notification:Notification) {guard let view,!view.hasMarkedText() else{return};parent.onChange(view.string)}
         func measure() {
             guard let view,let container=view.textContainer,let manager=view.layoutManager else{return}
+            guard container.containerSize.width > 1 else {return}
             manager.ensureLayout(for:container)
-            let h=max(36,ceil(manager.usedRect(for:container).height+view.textContainerInset.height*2+8))
+            let bottom = max(manager.usedRect(for:container).maxY,manager.extraLineFragmentRect.maxY)
+            let h=max(36,ceil(bottom+view.textContainerInset.height*2+3))
             if abs(parent.height-h)>1 {parent.height=h}
         }
     }
@@ -203,7 +227,7 @@ final class CopyActionButton:NSButton {
     override func draw(_ dirtyRect:NSRect) {
         let rect=bounds.insetBy(dx:1,dy:1),path=NSBezierPath(roundedRect:rect,xRadius:12,yRadius:12)
         NSGraphicsContext.saveGraphicsState();path.addClip()
-        NSGradient(starting:NSColor.systemBlue.withAlphaComponent(isEnabled ? 1:0.4),ending:NSColor(calibratedRed:0,green:0.64,blue:0.9,alpha:isEnabled ? 1:0.4))?.draw(in:rect,angle:0)
+        NSGradient(starting:NSColor.systemBlue.withAlphaComponent(isEnabled ? 1:0.4),ending:NSColor(calibratedRed:0.03,green:0.46,blue:0.92,alpha:isEnabled ? 1:0.4))?.draw(in:rect,angle:0)
         if isHighlighted {NSColor.black.withAlphaComponent(0.12).setFill();path.fill()};NSGraphicsContext.restoreGraphicsState()
         let focused=window?.firstResponder === self
         NSColor.white.withAlphaComponent(focused ? 0.95:0.3).setStroke();path.lineWidth=focused ? 2.5:1;path.stroke()
