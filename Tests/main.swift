@@ -73,7 +73,7 @@ defer { try? FileManager.default.removeItem(at:legacyDirectory) }
 try legacyBytes.write(to:legacyDirectory.appendingPathComponent("entries.json"))
 let legacyStore = try Store(directory:legacyDirectory)
 let inheritedLegacy = try legacyStore.entry(day:"2026-10-26")
-check(inheritedLegacy.tasks == "旧版任务" && inheritedLegacy.progress == "旧版进度" && inheritedLegacy.blockers == "旧版卡点", "直接读取v1.0格式并隔日继承全部字段")
+check(inheritedLegacy.tasks == "旧版任务" && inheritedLegacy.progress == "旧版进度" && inheritedLegacy.blockers.isEmpty && inheritedLegacy.report?.videos.first?.work == "" && inheritedLegacy.report?.risks.first?.blocker == "", "旧记录跨日不带入工作内容和卡点")
 check(legacyStore.entries.first(where:{$0.day == "2026-10-23"})?.id.uuidString == "716A26A9-9902-4EBB-9115-5E265553BE63", "迁移保留旧记录ID与历史")
 let preservedDate = date("2026-10-26T23:00:00Z")
 var shanghai = cal; shanghai.timeZone = TimeZone(identifier:"Asia/Shanghai")!
@@ -160,7 +160,21 @@ try reports.save(daily)
 let updatedStore = try Store(directory:reports.directory)
 check(updatedStore.entries.first(where:{$0.day == daily.day}) == daily,"新版多条记录落盘")
 let tomorrow = try updatedStore.entry(day:"2026-12-02")
-check(tomorrow.report?.videos.first?.halfUnits == 0 && tomorrow.report?.videos.first?.work == "" && tomorrow.report?.videos.first?.stage == "精剪中" && tomorrow.report?.risks.count == 2,"跨日清空当日工作和工时，保留进度和风险")
+var expected = report
+expected.videos[0].work = ""
+expected.risks[1].blocker = ""
+check(tomorrow.report == expected, "隔天仅清空工作和卡点，保留各项工时、进度、节点、协调及影响")
+var edited = tomorrow
+edited.report?.videos[1].setAmount(175)
+edited.report?.videos[1].work = "补拍"
+edited.report?.risks[0].blocker = "待确认"
+try updatedStore.save(edited)
+let reopenedReports = try Store(directory:reports.directory)
+let sameDay = try reopenedReports.entry(day:edited.day)
+check(sameDay == edited && reopenedReports.entries.contains(daily), "当天重开保留所有内容，昨日记录不变")
+let following = try reopenedReports.entry(day:"2026-12-07")
+expected.videos[1].setAmount(175)
+check(following.report == expected, "跨周末多视频保留小数小时，所有卡点和工作重置")
 print("Report tests passed")
 var cleanReport = ProductionReport()
 cleanReport.risks = [WorkRisk(blocker:" \n"),WorkRisk()]

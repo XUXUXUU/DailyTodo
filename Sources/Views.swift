@@ -127,6 +127,12 @@ struct RootView: View {
             model.go("settings");showsForwardingSetup=true
         }
         .disabled(permissionRestarting)
+        .overlay {
+            if permissionRestarting {
+                ProgressView("正在保存并重启…")
+                    .padding(20).background(.regularMaterial,in:RoundedRectangle(cornerRadius:14))
+            }
+        }
         .sheet(isPresented:$showsForwardingSetup) {AutomationSettingsCard(automation:automation) {showsForwardingSetup=false}}
         .onAppear {
             if CommandLine.arguments.contains("--resume-forwarding-setup"),Runtime.consumeForwardingResume() {

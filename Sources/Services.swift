@@ -34,7 +34,8 @@ import ServiceManagement
     }
     let ledger=ReminderLedger(directory:ReminderLedger.directory(sessionID:Runtime.sessionID))
     var clock:()->Date = {Date()}
-    var completionTask:Task<Void,Never>?
+    private(set) var completionTask:Task<Void,Never>?
+    private var completionGeneration = 0
     @Published var completionError:String?
     private var copiedInMemory=Set<String>()
     private var pendingCopies=[String:Date]()
@@ -181,8 +182,12 @@ import ServiceManagement
         retryPendingCopies()
     }
     func retryPendingCopies() {
+        completionGeneration += 1
+        let generation = completionGeneration
         let previous=completionTask
         completionTask=Task { @MainActor in
+            // An older write must never clear a newer pending write.
+            defer { if generation == completionGeneration { completionTask = nil } }
             await previous?.value
             // 重试原始日期和时间，绝不把昨天的失败复制重标为今天完成。
             for key in pendingCopies.keys.sorted() {

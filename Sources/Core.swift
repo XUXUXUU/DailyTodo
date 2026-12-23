@@ -51,8 +51,15 @@ final class Store {
         if let existing = entries.first(where: {$0.day == day}) { return existing }
         let latest = entries.filter {$0.day < day}.max(by: {$0.day < $1.day})
         var next = Entry(day: day)
-        if let latest { next.report = latest.report?.nextDay; next.tasks = latest.tasks; next.progress = latest.progress; next.blockers = latest.blockers; next.inheritedFromDate = latest.day }
-        if latest != nil { try save(next) }; return next
+        if var source = latest {
+            source.prepareReport()
+            next.report = source.report?.nextDay
+            next.tasks = source.tasks
+            next.progress = source.progress
+            next.inheritedFromDate = source.day
+            try save(next)
+        }
+        return next
     }
     func save(_ entry: Entry) throws {
         var next = entries.filter {$0.day != entry.day}; next.append(entry)
@@ -240,9 +247,8 @@ struct ProductionReport: Codable, Equatable {
         var next = self
         for i in next.videos.indices {
             next.videos[i].work = ""
-            next.videos[i].setAmount(0)
         }
-        for i in next.risks.indices { next.risks[i].impact = "" }
+        for i in next.risks.indices { next.risks[i].blocker = "" }
         return next
     }
     func text(day:String) -> String {

@@ -69,7 +69,7 @@ import ApplicationServices
     private func updateEntry(_ change:(inout Entry)->Void) {
         if entry.day != ReminderRules.day(dayClock()) {
             // 本次变化属于新日；先落盘昨日已提交草稿，再继承今日，不把新字符写进昨日。
-            do {try loadToday()}catch {let oldDay=entry.day;deferredDays[oldDay]=entry;entry.day=ReminderRules.day(dayClock());entry.id=UUID();entry.inheritedFromDate=oldDay;problem="跨日保存失败，最新草稿仍保留，需重试：\(error.localizedDescription)";saveStatus="保存失败";entry.report = entry.report?.nextDay;change(&entry);versions.changed();return}
+            do {try loadToday()}catch {let oldDay=entry.day;deferredDays[oldDay]=entry;entry.day=ReminderRules.day(dayClock());entry.id=UUID();entry.inheritedFromDate=oldDay;problem="跨日保存失败，最新草稿仍保留，需重试：\(error.localizedDescription)";saveStatus="保存失败";entry.blockers="";entry.report = entry.report?.nextDay;change(&entry);versions.changed();return}
         }
         var changed = entry
         change(&changed)
@@ -141,35 +141,39 @@ import ApplicationServices
     private var permissionRestartObserver:NSObjectProtocol?
     private var permissionRestartPending=false
     private func restartForAccessibility() {
-        guard !permissionRestartPending else{return}
+        guard !permissionRestartPending,!terminationWaiting else{return}
         permissionRestartPending=true
         Task { @MainActor in
-            defer {permissionRestartPending=false}
             let resume=model.showOnboarding ? "--resume-onboarding-forwarding" : "--resume-forwarding-setup"
             let pendingServicesAtRequest=services.busy || services.loginBusy || services.isSavingReminderTime
             Runtime.event("permission-restart-requested")
             NotificationCenter.default.post(name:AccessibilityPermission.prepareRestartNotification,object:nil)
             if model.showOnboarding {model.finishOnboarding(completed:false)}
             AccessibilityGuide.shared.close()
+            show()
             let sheetsDeadline=ProcessInfo.processInfo.systemUptime+2
             while (window?.attachedSheet != nil || NSApp.modalWindow != nil) && ProcessInfo.processInfo.systemUptime<sheetsDeadline {
                 try? await Task.sleep(nanoseconds:25_000_000)
             }
             @MainActor func failed(_ message:String) {
+                permissionRestartPending=false
+                show()
                 AccessibilityPermission.shared.error=message
                 NotificationCenter.default.post(name:AccessibilityPermission.restoreRestartNotification,object:nil)
             }
             guard window?.attachedSheet == nil,NSApp.modalWindow == nil else {failed("请先关闭当前弹窗，再重试重启。");return}
             let pendingServices=pendingServicesAtRequest || services.busy || services.loginBusy || services.isSavingReminderTime
             let deadline=ProcessInfo.processInfo.systemUptime+15
-            while (services.busy || services.loginBusy || services.isSavingReminderTime) && ProcessInfo.processInfo.systemUptime<deadline {
+            while (services.busy || services.loginBusy || services.isSavingReminderTime || services.completionTask != nil) && ProcessInfo.processInfo.systemUptime<deadline {
                 try? await Task.sleep(nanoseconds:25_000_000)
             }
             guard !services.busy,!services.loginBusy,!services.isSavingReminderTime,
                   !(pendingServices && services.error != nil) else {
                 failed("服务尚未保存完成，请处理设置中的问题后再重启。");return
             }
-            await services.completionTask?.value
+            guard services.completionTask == nil else {
+                failed("免提醒状态仍在保存，请稍后重试。");return
+            }
             EditorFocus.commitComposition(in:window?.contentView)
             guard !services.busy,!services.loginBusy,!services.isSavingReminderTime else {
                 failed("设置仍在保存，请稍后再重启。");return
@@ -184,7 +188,18 @@ import ApplicationServices
             if let session=Runtime.sessionID {args += ["--integration-session",session]}
             let helper=Process();helper.executableURL=executable;helper.arguments=args
             helper.standardOutput=FileHandle.nullDevice;helper.standardError=FileHandle.nullDevice
-            do {try helper.run();Runtime.event("permission-restart-helper-launched");NSApp.terminate(nil)}
+            do {
+                try helper.run()
+                Runtime.event("permission-restart-helper-launched")
+                // The entire save barrier was completed above. Never enter an
+                // AppKit deferred termination loop from this main actor task.
+                restartCommitted=true
+                NSApp.terminate(nil)
+                // terminate returns only when another participant vetoes quit.
+                restartCommitted=false
+                if helper.isRunning {helper.terminate()}
+                failed("重启已取消，请关闭弹窗后重试。")
+            }
             catch {failed("无法重启，请退出后重新打开应用。")}
         }
     }
@@ -385,36 +400,65 @@ import ApplicationServices
     func applicationDidBecomeActive(_ notification:Notification) { model.activate(); Task { await services.reconcileOnActivation() } }
     func windowShouldClose(_ sender:NSWindow) -> Bool { if model.showOnboarding { model.finishOnboarding(completed:false) }; return model.flush() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
+    private var restartCommitted=false
+    private var quitDespitePendingReminder=false
+    private var hasPendingWrites:Bool {
+        services.completionTask != nil || services.isSavingReminderTime
+    }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
-        if terminationWaiting { return .terminateLater }
-        if services.completionTask != nil || services.isSavingReminderTime {
+        if restartCommitted || quitDespitePendingReminder {return .terminateNow}
+        if terminationWaiting {return .terminateCancel}
+        EditorFocus.commitComposition(in:window?.contentView)
+        if model.showOnboarding {model.finishOnboarding(completed:false)}
+        if !model.flush() {
+            show()
+            let alert=NSAlert()
+            alert.messageText="内容尚未保存"
+            alert.informativeText="退出会丢失尚未落盘的修改。可取消退出并重试保存。"
+            alert.addButton(withTitle:"取消退出")
+            alert.addButton(withTitle:"仍然退出")
+            if alert.runModal() != .alertSecondButtonReturn {return .terminateCancel}
+        }
+        if hasPendingWrites {
+            // Return to the normal run loop so MainActor saves can finish.
+            // A fresh quit request rechecks any edits made while waiting.
             terminationWaiting=true
+            let savingTime=services.isSavingReminderTime
             Task { @MainActor in
-                let waitsForTime = services.isSavingReminderTime
-                while services.isSavingReminderTime {
-                    try? await Task.sleep(nanoseconds:25_000_000)
+                let deadline=ProcessInfo.processInfo.systemUptime+15
+                while hasPendingWrites && ProcessInfo.processInfo.systemUptime<deadline {
+                    try? await Task.sleep(nanoseconds:50_000_000)
                 }
-                if waitsForTime, services.error != nil {
-                    terminationWaiting=false
-                    NSApp.reply(toApplicationShouldTerminate:false)
+                terminationWaiting=false
+                if hasPendingWrites || (savingTime && services.error != nil) {
+                    show()
+                    let alert=NSAlert()
+                    alert.messageText="退出已暂停"
+                    alert.informativeText=services.error ?? "提醒设置仍在保存。请稍后再退出。"
+                    alert.addButton(withTitle:"返回")
+                    if hasPendingWrites {alert.addButton(withTitle:"仍然退出")}
+                    if alert.runModal() == .alertSecondButtonReturn,model.flush() {
+                        quitDespitePendingReminder=true
+                        NSApp.terminate(nil)
+                        quitDespitePendingReminder=false
+                    }
                     return
                 }
-                await services.completionTask?.value
-                services.completionTask=nil;terminationWaiting=false
-                if let error=services.completionError {
-                    let alert=NSAlert();alert.messageText="免提醒状态尚未保存";alert.informativeText=error
-                    alert.addButton(withTitle:"取消退出并重试");alert.addButton(withTitle:"仍然退出")
-                    let proceed=alert.runModal() == .alertSecondButtonReturn
-                    if !proceed {services.retryPendingCopies()}
-                    NSApp.reply(toApplicationShouldTerminate:proceed && model.flush())
-                }else {NSApp.reply(toApplicationShouldTerminate:model.flush())}
+                NSApp.terminate(nil)
             }
-            return .terminateLater
+            return .terminateCancel
         }
-        if model.showOnboarding { model.finishOnboarding(completed:false) }
-        if model.flush() { return .terminateNow }
-        let alert = NSAlert(); alert.messageText = "内容尚未保存"; alert.informativeText = "退出会丢失尚未落盘的修改。可取消退出并重试保存。"; alert.addButton(withTitle:"取消退出"); alert.addButton(withTitle:"仍然退出")
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        if let error=services.completionError {
+            show()
+            let alert=NSAlert()
+            alert.messageText="免提醒状态尚未保存";alert.informativeText=error
+            alert.addButton(withTitle:"取消退出并重试");alert.addButton(withTitle:"仍然退出")
+            if alert.runModal() != .alertSecondButtonReturn {
+                services.retryPendingCopies()
+                return .terminateCancel
+            }
+        }
+        return .terminateNow
     }
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter, willPresent notification:UNNotification, withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions)->Void) { Runtime.event("notification-delivered"); Runtime.report("foreground-notification",payload:["id":notification.request.identifier,"title":notification.request.content.title,"body":notification.request.content.body,"presentation":["banner","list","sound"]]); completionHandler([.banner,.list,.sound]) }
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter, didReceive response:UNNotificationResponse, withCompletionHandler completionHandler:@escaping ()->Void) {
